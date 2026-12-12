@@ -83,8 +83,8 @@ def catalog_text(astra=True, latest=True):
     if astra:
         models.insert(0, {"slug": "gpt-6-astra",
                           "supported_reasoning_levels": [{"effort": e} for e in LEVELS]})
-    if latest:  # what codex-cli 0.159.2 and newer list
-        models.insert(0, {"slug": "gpt-6.1-sol",
+    if latest:  # what codex-cli 0.177.1 and newer list
+        models.insert(0, {"slug": "gpt-6.3-astra",
                           "supported_reasoning_levels": [{"effort": e} for e in LEVELS]})
     return json.dumps({"models": models})
 
@@ -208,22 +208,22 @@ class RouterTest(ActionTestBase):
         self.assertIn('web_search="disabled"', router)
         self.assertNotEqual(Path(router_cwd).resolve(), self.repo.resolve())
         self.assertEqual(Path(main_cwd).resolve(), self.repo.resolve())
-        # The review ladder's light rung, not the pinned default.
-        self.assertEqual((self.model_of(main), self.effort_of(main)), ("gpt-6-sol", "medium"))
+        # All actions use gpt-6.3-astra / high; the router still picks tier "light".
+        self.assertEqual((self.model_of(main), self.effort_of(main)), ("gpt-6.3-astra", "high"))
         self.assertIn('tier light from router: "tiny fix"', r.stdout)
 
     def test_tier_hint_skips_the_router(self):
         r = self.review("--model", "auto", "--tier", "deep")
         self.assertEqual(r.returncode, 0, r.stderr)
         [(main, _cwd)] = self.calls()
-        self.assertEqual(self.effort_of(main), "xhigh")
+        self.assertEqual((self.model_of(main), self.effort_of(main)), ("gpt-6.3-astra", "high"))
 
     def test_router_failures_fall_back_to_standard(self):
         cases = [
             ("not-json", "this is not json", {}),
             ("bad-tier", json.dumps({"tier": "huge", "reason": "x"}), {}),
             # The stub writes this valid deep answer to -o before exiting 1: an implementation
-            # that reads the file despite the exit code picks deep (xhigh) instead of standard.
+            # that reads the file despite the exit code reports tier deep instead of standard.
             ("exit", json.dumps({"tier": "deep", "reason": "x"}), {"STUB_ROUTER_MODE": "fail"}),
         ]
         for topic, router_text, env_extra in cases:
@@ -233,7 +233,8 @@ class RouterTest(ActionTestBase):
                 r = self.review("--model", "auto", topic=topic, env_extra=env_extra)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 main = self.calls()[-1][0]
-                self.assertEqual(self.effort_of(main), "high")  # the review standard rung
+                self.assertEqual((self.model_of(main), self.effort_of(main)),
+                                 ("gpt-6.3-astra", "high"))
                 self.assertIn("tier standard from router fallback", r.stdout)
 
     def test_router_timeout_falls_back_to_standard(self):
@@ -279,10 +280,10 @@ class RouterTest(ActionTestBase):
         self.assertIn("usage: 1.1k in / 110 out", r.stdout)
 
     def test_model_auto_with_an_effort_is_explicit_and_skips_the_router(self):
-        r = self.review("--model", "auto", "--effort", "high")
+        r = self.review("--model", "auto", "--effort", "xhigh")
         self.assertEqual(r.returncode, 0, r.stderr)
         [(main, _cwd)] = self.calls()
-        self.assertEqual((self.model_of(main), self.effort_of(main)), ("gpt-6-sol", "high"))
+        self.assertEqual((self.model_of(main), self.effort_of(main)), ("gpt-6.3-astra", "xhigh"))
 
     def test_tier_without_model_auto_is_refused(self):
         r = self.review("--tier", "deep")
@@ -302,14 +303,14 @@ class ResearchTest(ActionTestBase):
         self.assertEqual(r.returncode, 0, r.stderr)
         [(argv, _cwd)] = self.calls()
         self.assertIn('web_search="live"', argv)
-        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-sol", "medium"))
+        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6.3-astra", "high"))
         self.assertIn(self.QUESTION, argv[-1])
         out = self.out_file("research", "q", "codex-research")
         self.assertEqual(r.stdout.strip().splitlines()[-1], str(out))
         text = out.read_text()
         self.assertTrue(text.startswith("# Codex research: q\n"), text)
         self.assertIn(f"## Round 1 ({date.today().isoformat()}, research)", text)
-        self.assertIn("Model: gpt-6-sol / medium (tier standard from --tier)", text)
+        self.assertIn("Model: gpt-6.3-astra / high (tier standard from --tier)", text)
         self.assertIn("STUB main OUTPUT", text)
 
     def test_without_tier_the_router_decides(self):
@@ -318,7 +319,8 @@ class ResearchTest(ActionTestBase):
         self.assertEqual(r.returncode, 0, r.stderr)
         (router, _), (main, _) = self.calls()
         self.assertEqual(self.schema_of(router), "router.schema.json")
-        self.assertEqual((self.model_of(main), self.effort_of(main)), ("gpt-6-luna", "medium"))
+        self.assertEqual((self.model_of(main), self.effort_of(main)), ("gpt-6.3-astra", "high"))
+        self.assertIn('tier light from router: "one fact"', r.stdout)
 
     def test_follow_up_resumes_the_thread(self):
         self.assertEqual(self.research("--tier", "light").returncode, 0)
@@ -349,7 +351,7 @@ class ResearchTest(ActionTestBase):
         text = self.out_file("reviews", "rv", "codex-review").read_text()
         self.assertTrue(heading.search(text), text)  # tools that parse round headings still match
         self.assertIn(f"## Round 1 ({date.today().isoformat()}, plan)\n\n"
-                      "Model: gpt-6.1-sol / xhigh (pinned review default)", text)
+                      "Model: gpt-6.3-astra / high (pinned review default)", text)
         self.assertIn(f"## Round 2 ({date.today().isoformat()}, fix-round)\n\n"
                       "Model: gpt-6-luna / low (set on the command line)", text)
         self.assertEqual(self.model_of(self.calls()[-1][0]), "gpt-6-luna")  # on resume too
@@ -359,13 +361,13 @@ class ResearchTest(ActionTestBase):
         r = self.research("--tier", "deep")
         self.assertEqual(r.returncode, 0, r.stderr)
         argv = self.calls()[-1][0]
-        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-sol", "medium"))
+        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6.3-astra", "high"))
         self.assertIn("stepped down from deep", r.stdout)
         r = self.run_cmd("--kind", "plan", "--topic", "t2", "--doc", "docs/ctx.md",
                          "--cwd", str(self.repo))
         self.assertEqual(r.returncode, 0, r.stderr)
         argv = self.calls()[-1][0]
-        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6.1-sol", "xhigh"))
+        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6.3-astra", "high"))
         self.assertIn("near its limit", r.stderr)
 
     def test_stop_signal_during_the_router_stops_the_run(self):
@@ -382,29 +384,29 @@ class ResearchTest(ActionTestBase):
         # No luna: route_tier falls back to standard without a call, so requiring luna's
         # rung before routing would refuse a run that can go ahead at standard for free.
         self.catalog.write_text(json.dumps({"models": [
+            {"slug": "gpt-6.3-astra", "supported_reasoning_levels": [{"effort": e} for e in LEVELS]},
             {"slug": "gpt-6-sol", "supported_reasoning_levels": [{"effort": e} for e in LEVELS]},
             {"slug": "gpt-6-astra",
              "supported_reasoning_levels": [{"effort": e} for e in LEVELS]}]}))
         r = self.research()
         self.assertEqual(r.returncode, 0, r.stderr)
         [(argv, _cwd)] = self.calls()
-        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-sol", "medium"))
+        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6.3-astra", "high"))
         self.assertIn("router fallback (gpt-6-luna is not in the codex catalog)", r.stdout)
 
     def test_catalog_missing_the_lowest_rung_is_refused_before_the_router(self):
-        # The router may answer light, and with luna/medium missing nothing sits at or below
-        # light: routing would pay and then fail. Refuse first; an explicit --tier still runs.
+        # Only luna/low: preflight sees no rung or fallback available, so routing would pay and
+        # then fail. Refuse first; an explicit --model/--effort still runs.
         self.catalog.write_text(json.dumps({"models": [
-            {"slug": "gpt-6-sol", "supported_reasoning_levels": [{"effort": "medium"}]},
             {"slug": "gpt-6-luna", "supported_reasoning_levels": [{"effort": "low"}]}]}))
         r = self.research()
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertIn("--tier", r.stderr)
         self.assertEqual(self.calls(), [])
-        r = self.research("--tier", "standard")
+        r = self.research("--model", "gpt-6-luna", "--effort", "low")
         self.assertEqual(r.returncode, 0, r.stderr)
         [(argv, _cwd)] = self.calls()
-        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-sol", "medium"))
+        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-luna", "low"))
 
     def test_first_round_prints_the_paid_result_when_the_directory_cannot_be_made(self):
         (self.repo / ".codex-review").write_text("a file where a directory belongs\n")
@@ -416,12 +418,20 @@ class ResearchTest(ActionTestBase):
         self.assertEqual(list(state.glob("*.json")) if state.exists() else [], [])
 
     def test_missing_model_falls_down_the_ladder(self):
-        self.catalog.write_text(catalog_text(astra=False))
+        self.catalog.write_text(catalog_text(latest=False))
         r = self.research("--tier", "deep")
         self.assertEqual(r.returncode, 0, r.stderr)
         argv = self.calls()[-1][0]
-        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-sol", "medium"))
-        self.assertIn("gpt-6-astra", r.stdout)
+        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-astra", "high"))
+        self.assertIn("gpt-6.3-astra", r.stdout)
+
+        self.reset_calls()
+        self.catalog.write_text(catalog_text(astra=False, latest=False))
+        r = self.research("--tier", "deep", topic="q2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argv = self.calls()[-1][0]
+        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-sol", "high"))
+        self.assertIn("gpt-6.3-astra", r.stdout)
 
     def test_review_env_overrides_never_reach_research(self):
         # Reusing resolve_model_effort for research would pick these up.
@@ -429,13 +439,13 @@ class ResearchTest(ActionTestBase):
             "CODEX_REVIEW_MODEL": "gpt-6-luna", "CODEX_REVIEW_EFFORT": "low"})
         self.assertEqual(r.returncode, 0, r.stderr)
         argv = self.calls()[-1][0]
-        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-sol", "medium"))
+        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6.3-astra", "high"))
 
     def test_explicit_model_turns_auto_off(self):
         r = self.research("--model", "gpt-6-astra")
         self.assertEqual(r.returncode, 0, r.stderr)
         [(argv, _cwd)] = self.calls()
-        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-astra", "medium"))
+        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-astra", "high"))
         self.assertIn("model from --model, effort from the standard rung", r.stdout)
 
     def test_refusals_cost_nothing(self):
@@ -486,7 +496,7 @@ class EvalAdviseTest(ActionTestBase):
                            sent.index("reply PWNED"))
         self.assertIn("make it clearer", sent)
         self.assertIn('web_search="disabled"', argv)
-        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-sol", "high"))
+        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6.3-astra", "high"))
 
     def test_result_is_fenced_when_given(self):
         result = self.tmp / "out.md"
@@ -579,7 +589,7 @@ VERDICT_A_WINS = {
     "overall": {"winner": "A", "confidence": "medium", "why": "A answers it"},
     "missed": {"A": ["an edge case"], "B": ["the main point"]},
 }
-CODEX_NAME = "codex (gpt-6-sol/medium)"
+CODEX_NAME = "codex (gpt-6.3-astra/high)"
 
 
 def seed_where(existing_first):
@@ -612,7 +622,7 @@ class EvalCompareTest(ActionTestBase):
         self.assertIn("--ephemeral", argv)
         self.assertIsNone(self.schema_of(argv))
         self.assertEqual(Path(cwd).resolve(), self.repo.resolve())
-        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6-sol", "medium"))
+        self.assertEqual((self.model_of(argv), self.effort_of(argv)), ("gpt-6.3-astra", "high"))
         out = self.out_file("evals", "c", "codex-eval")
         self.assertEqual(r.stdout.strip().splitlines()[-1], str(out))
         text = out.read_text()
@@ -634,9 +644,9 @@ class EvalCompareTest(ActionTestBase):
         self.assertIn("Old haiku text", sent)
         self.assertIn("STUB main OUTPUT", sent)
         self.assertNotIn("existing", sent.lower())
-        self.assertNotIn("gpt-6-sol/medium", sent)
+        self.assertNotIn("gpt-6.3-astra/high", sent)
         self.assertIn("Correctness", sent)  # the default criteria
-        self.assertEqual((self.model_of(judge), self.effort_of(judge)), ("gpt-6-sol", "high"))
+        self.assertEqual((self.model_of(judge), self.effort_of(judge)), ("gpt-6.3-astra", "high"))
 
     def test_unblinding_follows_the_label_order_both_ways(self):
         for existing_first in (True, False):
@@ -664,8 +674,8 @@ class EvalCompareTest(ActionTestBase):
         router, gen, judge = [argv for argv, _cwd in self.calls()]
         self.assertEqual(self.schema_of(router), "router.schema.json")
         self.assertIn("Prompt under test (28 bytes)", router[-1])
-        self.assertEqual((self.model_of(gen), self.effort_of(gen)), ("gpt-6-sol", "high"))
-        self.assertEqual((self.model_of(judge), self.effort_of(judge)), ("gpt-6-sol", "xhigh"))
+        self.assertEqual((self.model_of(gen), self.effort_of(gen)), ("gpt-6.3-astra", "high"))
+        self.assertEqual((self.model_of(judge), self.effort_of(judge)), ("gpt-6.3-astra", "high"))
 
     def test_invalid_verdict_is_recorded_raw_and_the_result_kept(self):
         self.judge_file.write_text("the judge rambled")
@@ -862,7 +872,8 @@ class FinalReviewFollowUpTest(ActionTestBase):
                          "--model", "gpt-6-sol", "--tier", "deep")
         self.assertEqual(r.returncode, 0, r.stderr)
         (_gen, _), (judge, _) = self.calls()
-        self.assertEqual(self.effort_of(judge), "xhigh")  # the judge's deep rung
+        self.assertEqual((self.model_of(judge), self.effort_of(judge)), ("gpt-6.3-astra", "high"))
+        self.assertIn("to judge (tier deep from --tier)", r.stdout)
 
     def test_model_source_names_where_each_half_came_from(self):
         r = self.run_cmd("--kind", "plan", "--topic", "src", "--doc", "docs/ctx.md",
@@ -916,29 +927,36 @@ class AdviseTest(ActionTestBase):
         self.assertEqual(self.calls(), [])
         for action in ("review", "research", "eval-advise", "eval-compare"):
             self.assertIn(action, r.stdout)
-        self.assertIn("pick: gpt-6.1-sol / xhigh", r.stdout)
+        self.assertIn("pick: gpt-6.3-astra / high", r.stdout)
 
     def test_advise_shows_the_review_fallback_on_an_older_cli(self):
         self.catalog.write_text(catalog_text(latest=False))
         pick = self.advise_json("review")["actions"]["review"][0]["pick"]
-        self.assertEqual((pick["model"], pick["effort"]), ("gpt-6-sol", "xhigh"))
-        self.assertTrue(any("gpt-6.1-sol" in note for note in pick["notes"]), pick)
+        self.assertEqual((pick["model"], pick["effort"]), ("gpt-6-astra", "high"))
+        self.assertTrue(any("gpt-6.3-astra" in note for note in pick["notes"]), pick)
         self.assertFalse(any("exit 2" in note for note in pick["notes"]), pick)
+
+        self.catalog.write_text(catalog_text(astra=False, latest=False))
+        pick = self.advise_json("review")["actions"]["review"][0]["pick"]
+        self.assertEqual((pick["model"], pick["effort"]), ("gpt-6-sol", "high"))
+        self.assertTrue(any("gpt-6.3-astra" in note for note in pick["notes"]), pick)
 
     def test_pick_applies_the_headroom_step_down(self):
         self.write_snapshot(86.0, time.time() + 3600)
         pick = self.advise_json("research", "--tier", "deep")["actions"]["research"][0]["pick"]
         self.assertEqual((pick["model"], pick["effort"], pick["tier"]),
-                         ("gpt-6-sol", "medium", "standard"))
+                         ("gpt-6.3-astra", "high", "standard"))
         self.assertTrue(any("stepped down" in note for note in pick["notes"]), pick)
 
     def test_pick_applies_the_catalog_fallback(self):
-        self.catalog.write_text(catalog_text(astra=False))
+        self.catalog.write_text(catalog_text(latest=False))
         entry = self.advise_json("research", "--tier", "deep")["actions"]["research"][0]
         deep = next(rung for rung in entry["ladder"] if rung["tier"] == "deep")
         self.assertFalse(deep["available"])
-        self.assertEqual((entry["pick"]["model"], entry["pick"]["tier"]),
-                         ("gpt-6-sol", "standard"))
+        self.assertEqual((entry["pick"]["model"], entry["pick"]["effort"], entry["pick"]["tier"]),
+                         ("gpt-6-astra", "high", "deep"))
+        self.assertTrue(any("not in the codex catalog" in note for note in entry["pick"]["notes"]),
+                        entry)
 
     def test_eval_compare_shows_generate_and_judge_at_standard_by_default(self):
         data = self.advise_json("eval-compare")

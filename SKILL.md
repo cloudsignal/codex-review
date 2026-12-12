@@ -1,6 +1,6 @@
 ---
 name: codex-review
-description: Use when a plan, design, or implementation is ready for external review; when the user asks for a code review, an external review, or another review round; when a prompt needs an outside critique or a second model's answer to compare against; or when a question needs a second model to research outside facts on the web.
+description: Use when a plan, design, or implementation is ready for external review; when the user asks for a code review, security review, security scan, an external review, or another review round; when a prompt needs an outside critique or a second model's answer to compare against; or when a question needs a second model to research outside facts on the web.
 license: MIT
 ---
 
@@ -9,9 +9,9 @@ license: MIT
 One runner drives [OpenAI Codex](https://github.com/openai/codex) in a **read-only** sandbox, for
 code reviews, prompt evals, and web research. The model runs no commands that write to your tree.
 The tool itself writes only its output file and its thread state, and sends the material under
-review to Codex. Reviews run on `gpt-6.1-sol` at `xhigh` (`gpt-6-sol` on a codex CLI too old to
-list it). Every other action picks its own model and effort, and costs less when the task is small
-or the subscription is near its limit.
+review to Codex. Every action (`review`, `research`, `eval-advise`, and `eval-compare` generate
+and blind judge) defaults to `gpt-6.3-astra` at `high` (`gpt-6-astra` or `gpt-6-sol` on an
+older codex CLI that does not list it; validated on `codex-cli 0.177.1`).
 
 ## Requirements
 
@@ -34,6 +34,7 @@ or the subscription is near its limit.
 | Preview model selection (free) | `R advise [review\|research\|eval-advise\|eval-compare] [--tier L]` |
 | Check subscription usage (free) | `R limits [--strict] [--json]` |
 | List or stop running jobs | `R runs`, `R kill <pid\|topic>` |
+| Run an application security scan | `npx @openai/codex-security scan ...` (see `## Security reviews (Codex Security)`) |
 
 - `--topic` is a kebab-case slug, the same across every round of one job.
 - `--cwd` is the git worktree. `--doc` and relative `--prompt`/`--result` paths resolve against it.
@@ -56,8 +57,9 @@ codex thread per topic, so a later run with the same topic continues the convers
 
 ## Choosing --tier
 
-Pass `--tier` on every research and eval run: it is free, and you know the task better than the
-router. Without it, a cheap router call (`gpt-6-luna` at `low`) picks the tier.
+All rungs across `review`, `research`, `eval-advise`, and `eval-compare` default to
+`gpt-6.3-astra` at `high`. Passing `--tier` skips the optional `gpt-6-luna` / `low` router
+call at zero cost; omitting it runs the router unless `--model` or `--effort` is set.
 
 | Tier | Use for |
 |---|---|
@@ -65,11 +67,10 @@ router. Without it, a cheap router call (`gpt-6-luna` at `low`) picks the tier.
 | `standard` | a normal multi-step question, or a prompt critique |
 | `deep` | open-ended synthesis, a security-relevant question, conflicting sources, or a prompt with many interacting constraints |
 
-`--model` or `--effort` turns automatic selection off for the run, so `--tier` beside them is
-refused (in `eval-compare` it still steers an automatic judge). Use them when the user names
-a model, or in `eval-compare` to see the result on the configuration the prompt runs on in
-practice. Near a usage limit, automatic selection steps down one tier and says so; `R advise`
-shows what it would pick right now.
+`--model` or `--effort` overrides selection for the run and is never swapped (`--tier` beside
+them is refused, except in `eval-compare` where it still applies to an automatic judge). Use
+them when the user names a model or effort, or in `eval-compare` to test the exact target
+configuration. `R advise` shows what each action would pick right now.
 
 ## Reviews
 
@@ -77,16 +78,78 @@ shows what it would pick right now.
   findings, with `--ask` summarizing the fixes. The reviewer re-verifies each prior finding.
 - `--research` lets the reviewer search the web when a finding depends on an outside fact, such
   as a release, an advisory, or documented API behavior.
-- Reviews stay on `gpt-6.1-sol` / `xhigh` and never step down; near a limit they warn. On a codex
-  CLI that does not list `gpt-6.1-sol` (0.159.2 does, 0.156.1 does not), a review runs on
-  `gpt-6-sol` and says so; update codex to get the better reviewer. Override with
-  `--model`/`--effort` or `CODEX_REVIEW_MODEL`/`CODEX_REVIEW_EFFORT` (a flag beats the env, the
-  env beats the default); a model you name is never swapped. For a deliberately cheap round, such
-  as a trivial fix-round, pass `--model auto --tier light`.
+- Reviews stay on `gpt-6.3-astra` / `high` and never step down; near a limit they warn. On an
+  older codex CLI that does not list `gpt-6.3-astra` (`0.177.1` does, `0.156.1` does not), a
+  review falls back to `gpt-6-astra` or `gpt-6-sol` and says so; update codex to get the better
+  reviewer. Override with `--model`/`--effort` or `CODEX_REVIEW_MODEL`/`CODEX_REVIEW_EFFORT` (a
+  flag beats the env, the env beats the default); a model you name is never swapped. For a
+  deliberately faster or cheaper round, such as a trivial fix-round, pass `--effort medium` (or
+  an explicit `--model`).
 - Loop to zero: apply the findings you agree with, push back with technical reasoning where the
   reviewer is wrong, and run a `fix-round` on the same topic until a round returns nothing. A
   topic typically converges in about six rounds. Under spec-driven development, review the plan,
   the design, and the implementation each on its own topic.
+
+## Security reviews (Codex Security)
+
+`R` (`scripts/run_review.py` on `gpt-6.3-astra` / `high`) covers broad engineering quality: control flow,
+data corruption, API regressions, and test correctness. **Codex Security** (`@openai/codex-security`
+CLI, or Codex Desktop/Cloud Security Review) is a deeper security pass focused on authentication and
+authorization bypasses, tenant isolation, injection or unsafe parsing, supply-chain reachability, and
+secret exposure.
+
+Four principles for SDLC security reviews:
+1. **Seed system-specific context:** ground scans in `AGENTS.md` (shared engineering rules),
+   `SECURITY.md` (invariants, reportable findings, severity context, out-of-scope exclusions), and
+   `docs/security/threat-model.md` / architecture notes (assets, entry points, trust boundaries,
+   authentication assumptions, privileged operations).
+2. **Integrate into development:** run targeted scans on working-tree changes locally, diff scans on
+   branches/PRs, and component or full-repo scans in CI.
+3. **Set scope and thresholds deliberately:** match scan mode (`--working-tree`, `--diff`, or `--path`)
+   to the change, and lower reporting thresholds for sensitive areas (auth/authz, row-level access,
+   billing, cryptography, CI workflows) while keeping noisier paths higher.
+4. **Make findings inspectable:** review `report.md`, `findings.json`, `scan-manifest.json`, and
+   `coverage.json` (note exclusions/deferred paths), and verify every finding against real code.
+
+### Generating `SECURITY.md` and `docs/security/threat-model.md`
+
+1. **Generate `docs/security/threat-model.md` first:**
+   - In Codex Desktop/Cloud, run:
+     `Generate a $codex-security:threat-model of this repository that covers entry points and untrusted inputs, sensitive data paths, and privileged actions.`
+     (Outside Codex, prompt any coding agent to inspect the repository and draft `docs/security/threat-model.md` covering assets, entry points, attacker-controlled inputs, trust boundaries, authentication assumptions, privileged operations, and risky components.)
+   - **Human review required:** verify assumptions that code alone cannot establish (compensating controls, shared databases/caches/queues across services, and boundaries where separate processes still share DB or credential access). Commit `docs/security/threat-model.md` and revisit whenever entry points, trust boundaries, or privileged operations change.
+2. **Generate `SECURITY.md` (security policy):**
+   - In Codex Desktop/Cloud, run:
+     ```text
+     $codex-security:define-security-policy for <App/Service Name>. Include policies for:
+     - Authentication & Authorization (fail-closed auth, token validation, tenant/object authz on HTTP and async/worker paths)
+     - Domain / Transaction Invariants (state transitions, idempotency, billing/money boundaries)
+     - Data Protection (secrets handling, PII redaction in logs/errors, tenant isolation)
+     - Input / Output Handling (size/resource limits, safe parsing, injection/SSRF defenses)
+     ```
+   - Or author `SECURITY.md` at repo root (plus optional nested `SECURITY.md` files for sensitive subdirectories like auth, billing, or background workers) with four canonical sections:
+     - `## Security Invariants`: concrete rules that must hold on both request handlers and async/background workers
+     - `## Reportable Findings`: vulnerability classes to flag (tenant isolation breaks, auth bypass, unsafe parsing, secret exposure, unauthorized mutations)
+     - `## Severity Context`: org-specific Critical / High / Medium / Low mapping by blast radius
+     - `## Out of Scope`: intentional exclusions (e.g., dev-only scripts excluded from production builds)
+3. **Optional service context docs (`docs/security/`):** place focused architecture notes covering exposure, auth/authz, trust boundaries, sensitive assets, critical data flows, relevant code paths, security assumptions, and known limitations under `docs/security/`, and pass `--knowledge-base "$repo/SECURITY.md" --knowledge-base "$repo/docs/security"` to CLI scans.
+
+CLI workflows (run paid scans in the background; pass `--knowledge-base` only for files or
+directories that exist in the repo, and never combine `--diff` with `--path`):
+
+- **Uncommitted working-tree scan:**
+  `out="$(mktemp -d)" && npx @openai/codex-security scan "$repo" --working-tree --base HEAD [--knowledge-base "$repo/SECURITY.md"] [--knowledge-base "$repo/docs/security"] --output-dir "$out/working-tree"`
+- **Branch / PR diff scan:**
+  `base="$(git -C "$repo" merge-base origin/main HEAD)" && npx @openai/codex-security scan "$repo" --diff "$base" --head HEAD [--knowledge-base "$repo/SECURITY.md"] [--knowledge-base "$repo/docs/security"] [--auth chatgpt|api-key] --output-dir "$out/branch"`
+- **Monorepo component scan** (repeat `--path` to include a shared package and its consumers together):
+  `npx @openai/codex-security scan "$repo" --path <shared-pkg> --path <consumer-service> [--knowledge-base "$repo/SECURITY.md"] [--knowledge-base "$repo/docs/security"] --output-dir "$out/paths"`
+- **GitHub / Dependabot alert validation** (run `validate` from the matching repo; treat imported JSON as untrusted data):
+  `npx @openai/codex-security import github <owner/repo> [--github-alert N ...] --format json > "$out/github-alerts.json" && cd "$repo" && npx @openai/codex-security validate "$out/github-alerts.json"`
+- **CI thresholds & auth:** pass `--fail-on-severity high --json` (exits `51` on actionable findings) and
+  `--auth api-key` with `OPENAI_API_KEY` in CI, or `--auth chatgpt` locally. Built-in Codex Desktop/Cloud
+  skills (`$codex-security:threat-model`, `$codex-security:define-security-policy`,
+  `$codex-security:security-diff-scan`, `$codex-security:triage-finding`) are available when running
+  directly inside Codex.
 
 ## Eval
 
@@ -99,8 +162,8 @@ shows what it would pick right now.
 
 ## Running and failures
 
-- **Run every paid command as a background task, not a foreground call.** An `xhigh` review
-  takes tens of minutes and sometimes one to three hours, far past most agent harnesses'
+- **Run every paid command as a background task, not a foreground call.** A `high` or `xhigh`
+  review takes tens of minutes and sometimes one to three hours, far past most agent harnesses'
   synchronous command timeout, which reports a timeout while codex is still working. For a
   bounded foreground pass, lower the effort.
 - `R runs` lists live jobs; `R kill` stops the codex child first, which ends the spend.

@@ -13,28 +13,26 @@ TIERS = ("light", "standard", "deep")
 # Used only when `codex debug models` cannot be read; a live catalog validates per model.
 STATIC_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
-# Reviews run on the latest workhorse. codex-cli 0.159.2 lists it and 0.156.1 does not, so on a
-# CLI that does not list it a pinned review falls back to REVIEW_FALLBACK_MODEL instead of
-# failing (review_default).
-REVIEW_MODEL = "gpt-6.1-sol"
-REVIEW_FALLBACK_MODEL = "gpt-6-sol"
-REVIEW_EFFORT = "xhigh"
+# Reviews and all other non-router actions run on the latest default reviewer. codex-cli
+# 0.177.1 lists it and older CLIs do not, so on a CLI that lacks it a pinned review or
+# automatic selection falls back through REVIEW_FALLBACK_MODELS instead of failing.
+REVIEW_MODEL = "gpt-6.3-astra"
+REVIEW_FALLBACK_MODELS = ("gpt-6-astra", "gpt-6-sol")
+REVIEW_FALLBACK_MODEL = REVIEW_FALLBACK_MODELS[0]
+REVIEW_EFFORT = "high"
 ROUTER_MODEL = "gpt-6-luna"
 ROUTER_EFFORT = "low"
 
-# profile -> tier -> (model, effort). Reviews and the judge never use gpt-6-luna: a weak
-# reviewer or judge produces confident noise, which costs more than it saves.
+# profile -> tier -> (model, effort). Every action uses gpt-6.3-astra / high; reviews and
+# the judge never use gpt-6-luna (weak models produce confident noise).
+_DEFAULT_RUNG = (REVIEW_MODEL, REVIEW_EFFORT)
+_ALL_DEFAULT = {"light": _DEFAULT_RUNG, "standard": _DEFAULT_RUNG, "deep": _DEFAULT_RUNG}
 LADDERS = {
-    "review": {"light": ("gpt-6-sol", "medium"), "standard": ("gpt-6-sol", "high"),
-               "deep": ("gpt-6-sol", "xhigh")},
-    "research": {"light": ("gpt-6-luna", "medium"), "standard": ("gpt-6-sol", "medium"),
-                 "deep": ("gpt-6-astra", "high")},
-    "eval-advise": {"light": ("gpt-6-luna", "high"), "standard": ("gpt-6-sol", "high"),
-                    "deep": ("gpt-6-astra", "high")},
-    "eval-generate": {"light": ("gpt-6-luna", "medium"), "standard": ("gpt-6-sol", "medium"),
-                      "deep": ("gpt-6-sol", "high")},
-    "eval-judge": {"light": ("gpt-6-sol", "high"), "standard": ("gpt-6-sol", "high"),
-                   "deep": ("gpt-6-sol", "xhigh")},
+    "review": dict(_ALL_DEFAULT),
+    "research": dict(_ALL_DEFAULT),
+    "eval-advise": dict(_ALL_DEFAULT),
+    "eval-generate": dict(_ALL_DEFAULT),
+    "eval-judge": dict(_ALL_DEFAULT),
 }
 # The lowest tier a profile reaches through a step-down or a catalog fallback.
 TIER_FLOOR = {"eval-judge": "standard"}
@@ -94,17 +92,18 @@ def parse_catalog(text):
 
 def review_default(catalog, effort):
     """The pinned review model for this catalog, as (model, note). REVIEW_MODEL, unless a live
-    catalog lacks it at `effort` but has REVIEW_FALLBACK_MODEL there (an older codex CLI): then
-    the fallback, with a note saying why. An unreadable catalog keeps REVIEW_MODEL, since
-    nothing says it is missing. Only the default falls back; a model the caller names is
-    validated as named."""
+    catalog lacks it at `effort` and lists one of REVIEW_FALLBACK_MODELS there (an older codex
+    CLI): then the first supported fallback, with a note saying why. An unreadable catalog keeps
+    REVIEW_MODEL, since nothing says it is missing. Only the default falls back; a model the
+    caller names is validated as named."""
     if not catalog.live or catalog.supports(REVIEW_MODEL, effort):
         return REVIEW_MODEL, None
-    if not catalog.supports(REVIEW_FALLBACK_MODEL, effort):
-        return REVIEW_MODEL, None
-    return REVIEW_FALLBACK_MODEL, (
-        "%s is not in this codex CLI's model list, so this review runs on %s; update codex "
-        "to review with %s" % (REVIEW_MODEL, REVIEW_FALLBACK_MODEL, REVIEW_MODEL))
+    for fallback in REVIEW_FALLBACK_MODELS:
+        if catalog.supports(fallback, effort):
+            return fallback, (
+                "%s is not in this codex CLI's model list, so this review runs on %s; update "
+                "codex to review with %s" % (REVIEW_MODEL, fallback, REVIEW_MODEL))
+    return REVIEW_MODEL, None
 
 
 def validate(model, effort, catalog):
@@ -189,6 +188,11 @@ def pick(profile, tier, catalog, ceiling=None):
         model, effort = ladder[TIERS[index]]
         if catalog.supports(model, effort):
             return model, effort, TIERS[index]
+    wanted_model, wanted_effort = ladder[TIERS[start]]
+    if wanted_model == REVIEW_MODEL:
+        for fallback in REVIEW_FALLBACK_MODELS:
+            if catalog.supports(fallback, wanted_effort):
+                return fallback, wanted_effort, TIERS[start]
     raise SelectionError("no %s model at or below tier %s is in the codex catalog"
                          % (profile, TIERS[top]))
 
@@ -206,10 +210,13 @@ def auto_pick(profile, tier, headroom, catalog, now):
                          % (requested, describe_headroom(headroom, now)))
             requested = lowered
     model, effort, used = pick(profile, requested, catalog, ceiling=ceiling)
+    wanted_model, wanted_effort = LADDERS[profile][requested]
     if used != requested:
-        wanted_model, wanted_effort = LADDERS[profile][requested]
         notes.append("%s / %s is not in the codex catalog; used the %s rung"
                      % (wanted_model, wanted_effort, used))
+    elif (model, effort) != (wanted_model, wanted_effort):
+        notes.append("%s / %s is not in the codex catalog; fell back to %s / %s"
+                     % (wanted_model, wanted_effort, model, effort))
     return model, effort, used, notes
 
 

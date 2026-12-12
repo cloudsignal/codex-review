@@ -13,9 +13,10 @@ drives `codex` in a **read-only** sandbox: the model runs no commands that write
   material under review to Codex (the same as any code-review tool).
 - **Threaded.** Each review, research question, and prompt critique keeps a Codex thread per topic,
   so a follow-up round re-verifies earlier findings against your current code.
-- **Cost-aware model selection.** Reviews stay pinned to a strong default. Research and evals pick
-  the smallest model that fits the task, and step down a tier when your subscription is near its
-  limit.
+- **Consistent strong defaults.** Every action (`review`, `research`, `eval-advise`, and
+  `eval-compare` generate and blind judge) defaults to `gpt-6.3-astra` at `high`, with
+  `gpt-6-astra` / `gpt-6-sol` fallback on older CLIs (`gpt-6-luna` runs only for the optional
+  tier router).
 - **No lock-in.** Two Python files, standard library only. Nothing to `pip install`.
 - **Spend-aware.** A one-line token-usage summary on every run, a `limits` check for your plan usage
   (no tokens, no network), and `runs`/`kill` so a long background run is never a runaway.
@@ -35,13 +36,16 @@ drives `codex` in a **read-only** sandbox: the model runs no commands that write
 - **Prompt evals.** `eval-advise` critiques a prompt and returns a revised version with a way to test
   it. `eval-compare` runs a prompt through Codex and, given an existing result, judges the two
   **blind**: shuffled into A and B, judged outside your repository, then unblinded in the file.
-- **Automatic model selection.** Research and eval runs pick a model and effort from a per-action
-  ladder by task size (`--tier light|standard|deep`, or a cheap router call when you don't pass
-  one), check the choice against your live model catalog, and step down one tier near a usage
-  limit. `advise` previews the choice for free.
-- **Selectable reviewer.** `--model` and `--effort` (with `CODEX_REVIEW_MODEL` /
-  `CODEX_REVIEW_EFFORT` env fallback); the strong default is `gpt-6.1-sol` at `xhigh`, with
-  `gpt-6-sol` on a codex CLI that does not list it yet.
+- **Uniform strong model selection.** Every action defaults to `gpt-6.3-astra` at `high` across all
+  tiers (`--tier light|standard|deep`, or let the optional `gpt-6-luna` / `low` router classify
+  first), checked against your live model catalog (`advise` previews the choice for free). Older
+  CLIs fall back cleanly to `gpt-6-astra` or `gpt-6-sol`.
+- **Selectable reviewer & effort.** Override with `--model` and `--effort` (or
+  `CODEX_REVIEW_MODEL` / `CODEX_REVIEW_EFFORT` env vars); explicit choices are validated against the
+  live catalog and never swapped.
+- **Security SDLC workflows.** Includes guidance to generate `SECURITY.md` and
+  `docs/security/threat-model.md`, and run `@openai/codex-security` CLI scans, GitHub/Dependabot
+  alert validation, and CI severity gates.
 - **Token-usage reporting.** A one-line usage summary on every run, with `--usage [text|json]` for a
   fuller breakdown.
 - **Subscription-limits check.** `limits` reads your plan usage off disk (no tokens, no network) and
@@ -78,10 +82,10 @@ Each round is one turn of a converging loop. In practice it takes **~6 rounds** 
 Keep the same `--topic` across the loop so the thread remembers earlier findings and checks whether
 each is resolved.
 
-**Keep reasoning high.** The default `gpt-6.1-sol` at `xhigh` is slow (minutes to tens of minutes a
-round) on purpose: the extra reasoning is what drives the reviewer to range across more areas and
-press harder on edge cases, which is the whole value. Reviews never step down on their own. Lower `--effort`, or
-pass `--model auto --tier light`, only when you deliberately want a quick, lighter pass.
+**Keep reasoning high.** The default `gpt-6.3-astra` at `high` is thorough (minutes to tens of
+minutes a round) on purpose: stronger reasoning drives the reviewer across more files and edge
+cases, which is the whole value. Reviews never step down on their own. Pass `--effort medium` (or
+an explicit `--model`) only when you deliberately want a quick, lighter pass.
 
 ## Requirements
 
@@ -90,7 +94,7 @@ pass `--model auto --tier light`, only when you deliberately want a quick, light
 - Python 3.9+ (standard library only)
 - The [OpenAI Codex CLI](https://github.com/openai/codex) on your `PATH`, authenticated once with
   `codex login`
-- Last validated end to end with codex-cli 0.159.2 (`VALIDATED_CODEX_CLI` in the script). Newer
+- Last validated end to end with codex-cli 0.177.1 (`VALIDATED_CODEX_CLI` in the script). Newer
   releases usually work; every failure message reports the version in use so a CLI change is
   visible at once.
 
@@ -128,10 +132,10 @@ python3 scripts/run_review.py \
 
 The last line printed is the **output file path**; read it for the review.
 
-> **Run long reviews in the background.** At the default `xhigh` effort a round often takes tens of
-> minutes (sometimes hours) on a real codebase. Run it as a background job and poll, rather than a
-> foreground call that may time out while codex is still working. Lower `--effort` for a faster,
-> lighter pass.
+> **Run long reviews in the background.** At `high` or `xhigh` effort a round often takes tens of
+> minutes (sometimes hours) on a real codebase. Run it as a background job and wait cleanly, rather
+> than a foreground call that may time out while codex is still working. Lower `--effort` for a
+> faster, lighter pass.
 
 | Kind | When |
 |------|------|
@@ -175,25 +179,27 @@ the hyphenated forms exist because some agent shell guards refuse a bare `eval`.
 
 ### Model selection
 
-Reviews use `gpt-6.1-sol` at `xhigh` unless you say otherwise. On a codex CLI that does not list
-`gpt-6.1-sol` (0.159.2 does, 0.156.1 does not), a review falls back to `gpt-6-sol` and says so on
-stderr and in the review file; a model you name with `--model` or `CODEX_REVIEW_MODEL` is never
-swapped. Research and evals select automatically: pass `--tier` (free, and you know the task best), or omit it and a cheap router call
-(`gpt-6-luna` at `low`) picks the tier.
+Every action (`review`, `research`, `eval-advise`, and `eval-compare` generate and blind judge)
+defaults to `gpt-6.3-astra` at `high` unless you override it. On an older codex CLI that does not
+list `gpt-6.3-astra` (`0.177.1` does, `0.156.1` does not), default picks fall back to `gpt-6-astra`
+or `gpt-6-sol` and report why on stderr/stdout and in the output file. A model you name with
+`--model`, `--judge-model`, or `CODEX_REVIEW_MODEL` is never swapped.
+
+Passing `--tier` (`light`, `standard`, or `deep`) skips the optional `gpt-6-luna` (`low`) router
+call at zero cost. All tiers currently select `gpt-6.3-astra` / `high`:
 
 | Action | light | standard | deep |
 |---|---|---|---|
-| review (`--model auto` only) | sol / medium | sol / high | sol / xhigh |
-| research | luna / medium | sol / medium | astra / high |
-| eval-advise | luna / high | sol / high | astra / high |
-| eval-compare (generate) | luna / medium | sol / medium | sol / high |
-| eval-compare (judge) | sol / high | sol / high | sol / xhigh |
+| review (`--model auto` or pinned) | `gpt-6.3-astra` / `high` | `gpt-6.3-astra` / `high` | `gpt-6.3-astra` / `high` |
+| research | `gpt-6.3-astra` / `high` | `gpt-6.3-astra` / `high` | `gpt-6.3-astra` / `high` |
+| eval-advise | `gpt-6.3-astra` / `high` | `gpt-6.3-astra` / `high` | `gpt-6.3-astra` / `high` |
+| eval-compare (generate) | `gpt-6.3-astra` / `high` | `gpt-6.3-astra` / `high` | `gpt-6.3-astra` / `high` |
+| eval-compare (judge) | `gpt-6.3-astra` / `high` | `gpt-6.3-astra` / `high` | `gpt-6.3-astra` / `high` |
 
-Model names are short for `gpt-6-luna`, `gpt-6-sol`, and `gpt-6-astra`. Each pick is checked
-against the live catalog (`codex debug models`, no spend); when a rung is missing it falls back
-down the ladder, and never above the tier you asked for. Near a usage limit (a window at 80% or more that has not reset) automatic
-selection steps down one tier and says so. `--model` or `--effort` turns automatic selection off
-for that run.
+Each pick is checked against the live catalog (`codex debug models`, no spend). Explicit `--model`
+or `--effort` overrides turn automatic selection off for that run (missing half defaults to the
+standard rung). Near a usage limit (a window at 80% or more that has not reset), pinned reviews
+warn and keep `gpt-6.3-astra` / `high`.
 
 ```bash
 python3 scripts/run_review.py advise [review|research|eval-advise|eval-compare] [--tier L] [--json]
@@ -205,15 +211,136 @@ nothing.
 ### Common options
 
 ```
---model <codex-model>       # a review's default: gpt-6.1-sol; 'auto' selects from the review ladder
---effort <low|medium|high|xhigh|...>   # a review's default: xhigh; checked against the live catalog
---tier <light|standard|deep>           # with automatic selection: skip the router
+--model <codex-model>       # default: gpt-6.3-astra (falls back to gpt-6-astra / gpt-6-sol on older CLIs)
+--effort <low|medium|high|xhigh|...>   # default: high; checked against the live catalog
+--tier <light|standard|deep>           # skip the optional router call (with --model auto for reviews)
 --out-dir <dir>             # default: .codex-review/<reviews|research|evals>/ (relative to --cwd)
 --usage [text|json]         # fuller token-usage breakdown
 ```
 
 Precedence for a review's model/effort: CLI flag > `CODEX_REVIEW_MODEL` / `CODEX_REVIEW_EFFORT`
 env > default. A bad model or effort fails before Codex runs.
+
+## Security reviews (Codex Security)
+
+`scripts/run_review.py` (`gpt-6.3-astra` / `high`) covers broad engineering quality: control flow,
+data corruption, API regressions, and test correctness. **Codex Security** (`@openai/codex-security`
+CLI, or Codex Desktop/Cloud Security Review) provides a deeper security pass focused on auth/authz
+bypasses, cross-tenant data access, injection and unsafe parsing, supply-chain reachability, and
+secret exposure.
+
+Four SDLC security practices (from OpenAI's Codex Security workflow):
+
+1. **Seed system-specific context:** ground scans in `AGENTS.md` (engineering conventions),
+   `SECURITY.md` (security policy, invariants, reportable findings, severity context, out-of-scope
+   exclusions), and `docs/security/threat-model.md` (assets, entry points, trust boundaries, auth
+   assumptions, privileged operations).
+2. **Integrate into development:** run targeted working-tree scans locally while coding, diff scans
+   on branches/PRs, and component or repo scans in CI.
+3. **Set scope and thresholds deliberately:** match scan mode (`--working-tree`, `--diff`, or `--path`)
+   to the change, and use stricter thresholds on auth, tenant isolation, billing, crypto, and CI
+   workflow paths while filtering noisier directories higher.
+4. **Make findings inspectable:** review `report.md`, `findings.json`, `scan-manifest.json`, and
+   `coverage.json`, and verify every finding against real code.
+
+### Generating `SECURITY.md` and `docs/security/threat-model.md`
+
+Recommended layout in your repository:
+
+```text
+SECURITY.md
+docs/security/
+├── threat-model.md
+└── service-context.md   # optional focused architecture/trust-boundary notes
+```
+
+1. **Generate `docs/security/threat-model.md` first.**
+   - In Codex Desktop/Cloud, invoke the built-in `$codex-security:threat-model` skill:
+
+     ```text
+     Generate a $codex-security:threat-model of this repository that covers entry points and untrusted inputs, sensitive data paths, and privileged actions.
+     ```
+
+   - Outside Codex, ask your coding agent to inspect the repo and draft `docs/security/threat-model.md`
+     covering assets, entry points, attacker-controlled inputs, trust boundaries, authentication
+     assumptions, privileged operations, and risky components.
+   - **Human review required:** check assumptions code alone cannot verify, such as compensating
+     controls, shared databases or caches between separate hosts, and shared service credentials.
+     Revisit the threat model whenever entry points, trust boundaries, or privileged operations
+     change.
+
+2. **Generate `SECURITY.md` (security policy).**
+   - In Codex Desktop/Cloud, invoke `$codex-security:define-security-policy`:
+
+     ```text
+     $codex-security:define-security-policy for <App/Service Name>. Include policies for:
+     - Authentication and Authorization (fail-closed auth, token validation, tenant/object authz on HTTP and async worker paths)
+     - Domain / Transaction Invariants (state transitions, idempotency, billing/money boundaries)
+     - Data Protection (secrets handling, PII redaction in logs/errors, tenant isolation)
+     - Input / Output Handling (size/resource limits, safe parsing, injection/SSRF defenses)
+     ```
+
+   - Or create `SECURITY.md` at the repo root (plus optional nested `SECURITY.md` files for sensitive
+     subdirectories such as auth, billing, or workers) using this four-section structure:
+
+     ```markdown
+     # Security Policy
+
+     ## Security Invariants
+     - Every non-public endpoint and background job must enforce caller/tenant authorization.
+     - Secrets and session tokens must never appear in logs, URLs, or client error responses.
+
+     ## Reportable Findings
+     Report realistic violations of authentication/authorization, cross-tenant access, unsafe parsing,
+     command/SQL/template injection, SSRF, or secret exposure.
+
+     ## Severity Context
+     - Critical: cross-tenant data access, unauthenticated admin/privileged execution, secret leak.
+     - High: single-tenant authorization bypass or unauthorized state/billing mutation.
+
+     ## Out of Scope
+     Development-only scripts excluded from production builds.
+     ```
+
+3. **Run targeted Codex Security CLI scans.** Pass `--knowledge-base` only for files or directories
+   that exist in the repo, and never combine `--diff` with `--path`:
+
+```bash
+repo="$(git rev-parse --show-toplevel)"
+out="$(mktemp -d)"
+
+# Uncommitted local changes
+npx @openai/codex-security scan "$repo" \
+  --working-tree --base HEAD \
+  --knowledge-base "$repo/SECURITY.md" \
+  --knowledge-base "$repo/docs/security" \
+  --output-dir "$out/working-tree"
+
+# Branch / PR diff against origin/main
+base="$(git -C "$repo" merge-base origin/main HEAD)"
+npx @openai/codex-security scan "$repo" \
+  --diff "$base" --head HEAD \
+  --knowledge-base "$repo/SECURITY.md" \
+  --knowledge-base "$repo/docs/security" \
+  --auth chatgpt \
+  --output-dir "$out/branch"
+
+# Monorepo component scan (repeat --path for shared package + consumer)
+npx @openai/codex-security scan "$repo" \
+  --path packages/shared-auth --path apps/api \
+  --knowledge-base "$repo/SECURITY.md" \
+  --output-dir "$out/component"
+
+# Validate GitHub / Dependabot alerts against the repo (treat imported JSON as untrusted data)
+npx @openai/codex-security import github owner/repo --format json > "$out/github-alerts.json"
+(cd "$repo" && npx @openai/codex-security validate "$out/github-alerts.json")
+```
+
+For CI gating, pass `--fail-on-severity high --json` (exits `51` when actionable findings match
+or exceed the threshold) and `--auth api-key` with `OPENAI_API_KEY`. Built-in Codex Desktop/Cloud
+skills (`$codex-security:threat-model`, `$codex-security:define-security-policy`,
+`$codex-security:security-diff-scan`, `$codex-security:triage-finding`) are available directly inside
+Codex.
 
 ## Subscription usage & in-flight runs
 

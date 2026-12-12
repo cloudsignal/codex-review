@@ -3,6 +3,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import selection  # noqa: E402
@@ -11,7 +12,7 @@ from selection import Catalog, SelectionError  # noqa: E402
 LEVELS = ("low", "medium", "high", "xhigh", "max", "ultra")
 
 
-def catalog_json(astra=True):
+def catalog_json(astra=True, latest=True):
     models = [
         {"slug": "gpt-6-sol", "supported_reasoning_levels": [{"effort": e} for e in LEVELS]},
         {"slug": "gpt-6-luna",
@@ -20,11 +21,15 @@ def catalog_json(astra=True):
     if astra:
         models.insert(0, {"slug": "gpt-6-astra",
                           "supported_reasoning_levels": [{"effort": e} for e in LEVELS]})
+    if latest:
+        models.insert(0, {"slug": "gpt-6.3-astra",
+                          "supported_reasoning_levels": [{"effort": e} for e in LEVELS]})
     return json.dumps({"models": models})
 
 
 LIVE = Catalog(selection.parse_catalog(catalog_json()))
-NO_ASTRA = Catalog(selection.parse_catalog(catalog_json(astra=False)))
+NO_LATEST = Catalog(selection.parse_catalog(catalog_json(latest=False)))
+NO_ASTRA = Catalog(selection.parse_catalog(catalog_json(astra=False, latest=False)))
 UNAVAILABLE = Catalog(None)
 NOW = 1_800_000_000.0
 NEAR = {"window": "primary", "used_percent": 86.0, "resets_at": NOW + 3600}
@@ -110,30 +115,54 @@ class HeadroomTest(unittest.TestCase):
 
 
 class AutoPickTest(unittest.TestCase):
-    def test_ladder_by_tier(self):
-        self.assertEqual(selection.auto_pick("research", "light", None, LIVE, NOW)[:3],
-                         ("gpt-6-luna", "medium", "light"))
-        self.assertEqual(selection.auto_pick("research", "deep", None, LIVE, NOW)[:3],
-                         ("gpt-6-astra", "high", "deep"))
+    THREE_RUNG_RESEARCH = {
+        "research": {
+            "light": ("gpt-6-luna", "medium"),
+            "standard": ("gpt-6-sol", "medium"),
+            "deep": ("gpt-6-astra", "high"),
+        }
+    }
+
+    def test_every_action_and_tier_defaults_to_gpt_6_3_astra_high(self):
+        for profile, rungs in selection.LADDERS.items():
+            for tier in selection.TIERS:
+                with self.subTest(profile=profile, tier=tier):
+                    self.assertEqual(rungs[tier], ("gpt-6.3-astra", "high"))
+                    expected_tier = (
+                        "standard" if profile == "eval-judge" and tier == "light" else tier)
+                    self.assertEqual(
+                        selection.auto_pick(profile, tier, None, LIVE, NOW)[:3],
+                        ("gpt-6.3-astra", "high", expected_tier))
 
     def test_headroom_steps_down_exactly_one_tier(self):
         model, effort, used, notes = selection.auto_pick("research", "deep", NEAR, LIVE, NOW)
-        # One tier (standard, sol), not the bottom (light, luna).
-        self.assertEqual((model, effort, used), ("gpt-6-sol", "medium", "standard"))
+        self.assertEqual((model, effort, used), ("gpt-6.3-astra", "high", "standard"))
         self.assertIn("stepped down from deep", notes[0])
 
     def test_headroom_steps_standard_down_to_light(self):
         self.assertEqual(selection.auto_pick("research", "standard", NEAR, LIVE, NOW)[:3],
-                         ("gpt-6-luna", "medium", "light"))
+                         ("gpt-6.3-astra", "high", "light"))
 
     def test_judge_never_drops_below_standard(self):
         self.assertEqual(selection.auto_pick("eval-judge", "standard", NEAR, LIVE, NOW)[:3],
-                         ("gpt-6-sol", "high", "standard"))
+                         ("gpt-6.3-astra", "high", "standard"))
         self.assertEqual(selection.auto_pick("eval-judge", "light", None, LIVE, NOW)[2],
                          "standard")
 
-    def test_catalog_fallback_walks_down_one_rung(self):
+    def test_older_cli_falls_back_through_astra_then_sol_on_auto_pick(self):
+        model, effort, used, notes = selection.auto_pick("research", "deep", None, NO_LATEST, NOW)
+        self.assertEqual((model, effort, used), ("gpt-6-astra", "high", "deep"))
+        self.assertTrue(any("gpt-6.3-astra" in note and "gpt-6-astra" in note for note in notes),
+                        notes)
         model, effort, used, notes = selection.auto_pick("research", "deep", None, NO_ASTRA, NOW)
+        self.assertEqual((model, effort, used), ("gpt-6-sol", "high", "deep"))
+        self.assertTrue(any("gpt-6.3-astra" in note and "gpt-6-sol" in note for note in notes),
+                        notes)
+
+    def test_catalog_fallback_walks_down_one_rung(self):
+        with mock.patch.dict(selection.LADDERS, self.THREE_RUNG_RESEARCH):
+            model, effort, used, notes = selection.auto_pick(
+                "research", "deep", None, NO_ASTRA, NOW)
         self.assertEqual((model, effort, used), ("gpt-6-sol", "medium", "standard"))
         self.assertTrue(any("gpt-6-astra" in note for note in notes), notes)
 
@@ -141,28 +170,31 @@ class AutoPickTest(unittest.TestCase):
         # Only luna: deep (astra) and standard (sol) are both missing. "Use sol whenever astra
         # is absent" fails here; a real walk lands on the light rung.
         luna_only = Catalog({"gpt-6-luna": ("low", "medium", "high", "xhigh", "max")})
-        model, effort, used, notes = selection.auto_pick("research", "deep", None, luna_only, NOW)
+        with mock.patch.dict(selection.LADDERS, self.THREE_RUNG_RESEARCH):
+            model, effort, used, notes = selection.auto_pick(
+                "research", "deep", None, luna_only, NOW)
         self.assertEqual((model, effort, used), ("gpt-6-luna", "medium", "light"))
         self.assertIn("gpt-6-astra / high is not in the codex catalog", notes[0])
 
     def test_catalog_fallback_never_climbs_past_the_requested_tier(self):
         # luna lacks medium, so research's light rung is missing and there is nothing below it.
         partial = Catalog({"gpt-6-sol": ("medium",), "gpt-6-luna": ("low",)})
-        with self.assertRaises(SelectionError):
-            selection.auto_pick("research", "light", None, partial, NOW)
-        # A step-down that lands on the missing rung returns to the tier asked for, never above:
-        # the budget rule may save, and must never spend more than the run would have.
-        model, effort, used, notes = selection.auto_pick("research", "standard", NEAR, partial,
-                                                         NOW)
-        self.assertEqual((model, effort, used), ("gpt-6-sol", "medium", "standard"))
-        self.assertIn("gpt-6-luna / medium is not in the codex catalog; used the standard rung",
-                      notes[1])
-        # With only astra, an upward walk would land on the costliest rung; it must refuse.
-        astra_only = Catalog({"gpt-6-astra": ("high",)})
-        with self.assertRaises(SelectionError):
-            selection.auto_pick("research", "standard", NEAR, astra_only, NOW)
-        # Down still works: deep with sol/medium available picks standard.
-        self.assertEqual(selection.pick("research", "deep", partial)[2], "standard")
+        with mock.patch.dict(selection.LADDERS, self.THREE_RUNG_RESEARCH):
+            with self.assertRaises(SelectionError):
+                selection.auto_pick("research", "light", None, partial, NOW)
+            # A step-down that lands on the missing rung returns to the tier asked for, never
+            # above: the budget rule may save, and must never spend more than the run would have.
+            model, effort, used, notes = selection.auto_pick(
+                "research", "standard", NEAR, partial, NOW)
+            self.assertEqual((model, effort, used), ("gpt-6-sol", "medium", "standard"))
+            self.assertIn("gpt-6-luna / medium is not in the codex catalog; used the standard rung",
+                          notes[1])
+            # With only astra, an upward walk would land on the costliest rung; it must refuse.
+            astra_only = Catalog({"gpt-6-astra": ("high",)})
+            with self.assertRaises(SelectionError):
+                selection.auto_pick("research", "standard", NEAR, astra_only, NOW)
+            # Down still works: deep with sol/medium available picks standard.
+            self.assertEqual(selection.pick("research", "deep", partial)[2], "standard")
 
     def test_no_rung_available_raises(self):
         with self.assertRaises(SelectionError):
@@ -170,9 +202,9 @@ class AutoPickTest(unittest.TestCase):
 
     def test_fill_explicit_takes_the_missing_half_from_standard(self):
         self.assertEqual(selection.fill_explicit("research", "gpt-6-astra", None),
-                         ("gpt-6-astra", "medium"))
+                         ("gpt-6-astra", "high"))
         self.assertEqual(selection.fill_explicit("eval-judge", None, "xhigh"),
-                         ("gpt-6-sol", "xhigh"))
+                         ("gpt-6.3-astra", "xhigh"))
 
     def test_sum_usage(self):
         self.assertIsNone(selection.sum_usage(None, None))
@@ -284,30 +316,37 @@ class VerdictTest(unittest.TestCase):
 class ReviewDefaultTest(unittest.TestCase):
     ALL = ("low", "medium", "high", "xhigh", "max", "ultra")
 
-    def test_reviews_run_on_the_latest_sol_when_the_cli_lists_it(self):
-        catalog = Catalog({"gpt-6.1-sol": self.ALL, "gpt-6-sol": self.ALL})
-        self.assertEqual(selection.review_default(catalog, "xhigh"), ("gpt-6.1-sol", None))
+    def test_reviews_run_on_the_latest_default_when_the_cli_lists_it(self):
+        catalog = Catalog({"gpt-6.3-astra": self.ALL, "gpt-6-astra": self.ALL,
+                           "gpt-6-sol": self.ALL})
+        self.assertEqual(selection.review_default(catalog, "high"), ("gpt-6.3-astra", None))
 
-    def test_an_older_cli_falls_back_to_gpt_6_sol_and_says_why(self):
-        model, note = selection.review_default(Catalog({"gpt-6-sol": self.ALL}), "xhigh")
+    def test_an_older_cli_falls_back_to_gpt_6_astra_then_sol_and_says_why(self):
+        model, note = selection.review_default(
+            Catalog({"gpt-6-astra": self.ALL, "gpt-6-sol": self.ALL}), "high")
+        self.assertEqual(model, "gpt-6-astra")
+        self.assertIn("gpt-6.3-astra", note)
+        self.assertIn("update codex", note)
+
+        model, note = selection.review_default(Catalog({"gpt-6-sol": self.ALL}), "high")
         self.assertEqual(model, "gpt-6-sol")
-        self.assertIn("gpt-6.1-sol", note)
+        self.assertIn("gpt-6.3-astra", note)
         self.assertIn("update codex", note)
 
     def test_listed_without_the_effort_also_falls_back(self):
-        catalog = Catalog({"gpt-6.1-sol": ("low", "medium"), "gpt-6-sol": self.ALL})
-        self.assertEqual(selection.review_default(catalog, "xhigh")[0], "gpt-6-sol")
-        self.assertEqual(selection.review_default(catalog, "medium"), ("gpt-6.1-sol", None))
+        catalog = Catalog({"gpt-6.3-astra": ("low", "medium"), "gpt-6-astra": self.ALL})
+        self.assertEqual(selection.review_default(catalog, "high")[0], "gpt-6-astra")
+        self.assertEqual(selection.review_default(catalog, "medium"), ("gpt-6.3-astra", None))
 
-    def test_an_unreadable_catalog_keeps_the_latest_sol(self):
+    def test_an_unreadable_catalog_keeps_the_latest_default(self):
         # Nothing says it is missing; codex itself names the problem if it is.
-        self.assertEqual(selection.review_default(Catalog(None), "xhigh"),
-                         ("gpt-6.1-sol", None))
+        self.assertEqual(selection.review_default(Catalog(None), "high"),
+                         ("gpt-6.3-astra", None))
 
     def test_no_fallback_when_gpt_6_sol_is_missing_too(self):
         # Validation then refuses naming the model the run actually asked for.
         catalog = Catalog({"gpt-6-luna": self.ALL})
-        self.assertEqual(selection.review_default(catalog, "xhigh"), ("gpt-6.1-sol", None))
+        self.assertEqual(selection.review_default(catalog, "high"), ("gpt-6.3-astra", None))
 
 
 if __name__ == "__main__":

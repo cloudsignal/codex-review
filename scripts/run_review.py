@@ -40,8 +40,8 @@ PRUNE_DAYS = 30
 # A review's reviewer + effort. Reviews stay pinned to these unless a flag, the
 # CODEX_REVIEW_MODEL/CODEX_REVIEW_EFFORT env vars, or --model auto says otherwise.
 # Precedence: CLI > env > default. On a codex CLI that does not list the default model, the
-# default (and only the default) falls back to selection.REVIEW_FALLBACK_MODEL. Every other
-# action selects automatically (selection.py).
+# default (and only the default) falls back to selection.REVIEW_FALLBACK_MODELS. Every
+# other action also defaults to selection.REVIEW_MODEL / selection.REVIEW_EFFORT (selection.py).
 DEFAULT_MODEL = selection.REVIEW_MODEL
 DEFAULT_EFFORT = selection.REVIEW_EFFORT
 # The effort list used when the live model catalog cannot be read.
@@ -789,7 +789,7 @@ def run_round(*, action, cwd, codex, timeout, origin, branch, topic, state, prom
 # pinned above; the CLI is whatever is installed, and a CLI change is the usual cause of a
 # break no flag explains (0.153.3 began reading a non-terminal stdin before its first turn).
 # Every failure message names the running version and whether it is this one.
-VALIDATED_CODEX_CLI = "0.159.2"
+VALIDATED_CODEX_CLI = "0.177.1"
 
 
 def codex_cli_version(codex_bin):
@@ -1753,7 +1753,7 @@ def main():
                              "does not list it; or CODEX_REVIEW_MODEL); the default is heavier "
                              "reasoning for a better review, but any codex model may be "
                              "selected; 'auto' selects from the review ladder (see --tier)"
-                             % (DEFAULT_MODEL, selection.REVIEW_FALLBACK_MODEL))
+                             % (DEFAULT_MODEL, "/".join(selection.REVIEW_FALLBACK_MODELS)))
     parser.add_argument("--effort", default=None,
                         help="reasoning effort %s (default %s, or CODEX_REVIEW_EFFORT)"
                              % ("|".join(EFFORTS), DEFAULT_EFFORT))
